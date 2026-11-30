@@ -469,7 +469,9 @@ try {
   }))).catch(() => ({ src: '', captions: [], count: 0 }))
   check('side panel shows the screenshot inline', shotRendered.src.startsWith('data:image/png'), JSON.stringify(shotRendered))
   check('screenshot caption keeps the saved path', shotRendered.captions.includes('/tmp/shot-test.png'), JSON.stringify(shotRendered))
-  check('replays the last screenshot when the panel opens', shotRendered.count >= 2, JSON.stringify(shotRendered))
+  // Per-tab threads mean a fresh panel opens a fresh conversation, so only the
+  // broadcast frame is on screen here; the Host snapshot replays for a thread.
+  check('keeps the broadcast screenshot for the active thread', shotRendered.count >= 1, JSON.stringify(shotRendered))
 
   // Fallback path: the panel can ask the worker to capture the visible tab.
   const fixturePage = context.pages().find((candidate) => candidate.url().includes('127.0.0.1'))

@@ -34,11 +34,10 @@ let lastCommandAt = null
 let lastMessageAt = 0
 let activity = []
 let activityLoaded = false
-let chatEntries = []
-let chatStatus = 'idle'
-let chatSessionId = null
-let pendingApprovals = []
-let pendingQuestions = []
+const chatCache = new Map()
+let threadList = []
+let tabThreads = {}
+let tabThreadsLoaded = false
 let lastScreenshot = null
 let allowEvaluate = false
 let hostVersion = null
@@ -118,6 +117,83 @@ function redactResult(value, depth = 0) {
 /** Redact http(s) URLs embedded in free-form text, such as error messages. */
 function redactText(value) {
   return String(value ?? '').replace(/https?:\/\/[^\s"'<>]+/gi, (url) => redactUrl(url))
+}
+
+/* --------------------------------------------------------------- threads */
+
+function cacheFor(threadId) {
+  const key = threadId || 'default'
+  let cached = chatCache.get(key)
+  if (!cached) {
+    cached = { entries: [], status: 'idle', sessionId: null, approvals: [], questions: [] }
+    chatCache.set(key, cached)
+  }
+  return cached
+}
+
+async function loadTabThreads() {
+  if (tabThreadsLoaded) return
+  tabThreadsLoaded = true
+  try {
+    const stored = await chrome.storage.session.get('tabThreads')
+    if (stored.tabThreads && typeof stored.tabThreads === 'object') tabThreads = stored.tabThreads
+  } catch {
+    // Session storage is best-effort.
+  }
+}
+
+async function saveTabThreads() {
+  try {
+    await chrome.storage.session.set({ tabThreads })
+  } catch {
+    // Session storage is best-effort.
+  }
+}
+
+function threadForTab(tabId) {
+  if (!Number.isInteger(tabId)) return null
+  return tabThreads[String(tabId)] ?? null
+}
+
+async function bindTab(tabId, threadId) {
+  if (!Number.isInteger(tabId) || typeof threadId !== 'string') return
+  tabThreads[String(tabId)] = threadId
+  await saveTabThreads()
+}
+
+async function activeTab(windowId) {
+  try {
+    const [tab] = Number.isInteger(windowId)
+      ? await chrome.tabs.query({ active: true, windowId })
+      : await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+    return tab ?? null
+  } catch {
+    return null
+  }
+}
+
+function panelTabView(tab) {
+  return tab ? { id: tab.id, title: tab.title || '', url: tab.url || '' } : null
+}
+
+async function ensureThreadForTab(tabId) {
+  await loadTabThreads()
+  const tab = Number.isInteger(tabId)
+    ? await chrome.tabs.get(tabId).catch(() => null)
+    : await activeTab()
+  if (!tab) return null
+  const existing = threadForTab(tab.id)
+  if (existing) return existing
+  const threadId = crypto.randomUUID()
+  await bindTab(tab.id, threadId)
+  broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId: tab.id, threadId, tab: panelTabView(tab) })
+  return threadId
+}
+
+function setThreadList(threads) {
+  if (!Array.isArray(threads)) return
+  threadList = threads
+  broadcastToPanels({ type: 'chat/list', threads })
 }
 
 /* ------------------------------------------------------------------ badge */
@@ -323,8 +399,8 @@ function connect() {
           } catch {
             // The socket is closing; onclose schedules a retry.
           }
-          // Hydrate the chat transcript for any open side panel.
-          send({ type: 'chat/open' })
+          // Hydrate the thread picker for any open side panel.
+          send({ type: 'chat/list' })
         } catch (error) {
           lastError = String(error?.message ?? error)
           try {
@@ -348,70 +424,77 @@ function connect() {
     }
     if (message?.type === 'pong') return
     if (message?.type === 'chat/state') {
-      chatEntries = Array.isArray(message.entries) ? message.entries : []
-      chatStatus = message.status || 'idle'
-      chatSessionId = message.sessionId ?? null
-      // The Host re-announces pending approvals in its snapshot, so a worker
-      // restart no longer loses cards that are still waiting for an answer.
-      if (Array.isArray(message.approvals)) pendingApprovals = message.approvals
-      if (Array.isArray(message.questions)) pendingQuestions = message.questions
-      broadcastToPanels({
-        type: 'chat/state',
-        entries: chatEntries,
-        status: chatStatus,
-        sessionId: chatSessionId,
-        approvals: pendingApprovals,
-        questions: pendingQuestions
-      })
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
+      cached.entries = Array.isArray(message.entries) ? message.entries : []
+      cached.status = message.status || 'idle'
+      cached.sessionId = message.sessionId ?? null
+      // The Host re-announces pending cards in its snapshot, so a worker
+      // restart no longer loses prompts that are still waiting for an answer.
+      if (Array.isArray(message.approvals)) cached.approvals = message.approvals
+      if (Array.isArray(message.questions)) cached.questions = message.questions
+      if (Array.isArray(message.threads)) setThreadList(message.threads)
+      broadcastToPanels({ type: 'chat/state', threadId, ...cached })
       return
     }
     if (message?.type === 'chat/entry') {
-      chatEntries.push(message.entry)
-      if (chatEntries.length > 300) chatEntries = chatEntries.slice(-300)
-      broadcastToPanels({ type: 'chat/entry', entry: message.entry })
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
+      cached.entries.push(message.entry)
+      if (cached.entries.length > 300) cached.entries = cached.entries.slice(-300)
+      broadcastToPanels({ type: 'chat/entry', threadId, entry: message.entry })
       return
     }
     if (message?.type === 'chat/status') {
-      chatStatus = message.status || 'idle'
-      broadcastToPanels({ type: 'chat/status', status: chatStatus })
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
+      cached.status = message.status || 'idle'
+      broadcastToPanels({ type: 'chat/status', threadId, status: cached.status })
       return
     }
     if (message?.type === 'chat/approval') {
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
       const approval = message.approval
-      if (approval && !pendingApprovals.some((entry) => entry.id === approval.id)) {
-        pendingApprovals.push(approval)
+      if (approval && !cached.approvals.some((entry) => entry.id === approval.id)) {
+        cached.approvals.push(approval)
       }
-      broadcastToPanels({ type: 'chat/approval', approval })
+      broadcastToPanels({ type: 'chat/approval', threadId, approval })
       return
     }
     if (message?.type === 'chat/question') {
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
       const question = message.question
-      if (question && !pendingQuestions.some((entry) => entry.id === question.id)) {
-        pendingQuestions.push(question)
+      if (question && !cached.questions.some((entry) => entry.id === question.id)) {
+        cached.questions.push(question)
       }
-      broadcastToPanels({ type: 'chat/question', question })
+      broadcastToPanels({ type: 'chat/question', threadId, question })
       return
     }
     if (message?.type === 'chat/question/clear') {
-      pendingQuestions = pendingQuestions.filter((entry) => entry.id !== message.id)
-      broadcastToPanels({ type: 'chat/question/clear', id: message.id })
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
+      cached.questions = cached.questions.filter((entry) => entry.id !== message.id)
+      broadcastToPanels({ type: 'chat/question/clear', threadId, id: message.id })
       return
     }
     if (message?.type === 'chat/approval/clear') {
-      pendingApprovals = pendingApprovals.filter((entry) => entry.id !== message.id)
-      broadcastToPanels({ type: 'chat/approval/clear', id: message.id })
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
+      cached.approvals = cached.approvals.filter((entry) => entry.id !== message.id)
+      broadcastToPanels({ type: 'chat/approval/clear', threadId, id: message.id })
+      return
+    }
+    if (message?.type === 'chat/list') {
+      setThreadList(message.threads)
       return
     }
     if (message?.type === 'chat/restored') {
-      chatEntries = Array.isArray(message.entries) ? message.entries : []
-      broadcastToPanels({
-        type: 'chat/state',
-        entries: chatEntries,
-        status: chatStatus,
-        sessionId: chatSessionId,
-        approvals: pendingApprovals,
-        questions: pendingQuestions
-      })
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
+      cached.entries = Array.isArray(message.entries) ? message.entries : []
+      broadcastToPanels({ type: 'chat/state', threadId, ...cached })
       return
     }
     if (message?.type === 'screenshot') {
@@ -425,21 +508,15 @@ function connect() {
       return
     }
     if (message?.type === 'chat/error') {
+      const threadId = message.threadId ?? 'default'
+      const cached = cacheFor(threadId)
       // Use the Host's authoritative status when it sends one: a failed cancel
-      // leaves the turn running, while a rejected send leaves it idle. Older
-      // Hosts omit the field, where idle is the safe default.
-      chatStatus = typeof message.status === 'string' ? message.status : 'idle'
+      // leaves the turn running, while a rejected send leaves it idle.
+      cached.status = typeof message.status === 'string' ? message.status : 'idle'
       // Re-announce the cached cards so a rejected answer/approval restores the
       // card the panel removed optimistically.
-      broadcastToPanels({
-        type: 'chat/state',
-        entries: chatEntries,
-        status: chatStatus,
-        sessionId: chatSessionId,
-        approvals: pendingApprovals,
-        questions: pendingQuestions
-      })
-      broadcastToPanels({ type: 'chat/error', message: message.message })
+      broadcastToPanels({ type: 'chat/state', threadId, ...cached })
+      broadcastToPanels({ type: 'chat/error', threadId, message: message.message })
       return
     }
     if (message && (typeof message.id === 'string' || typeof message.id === 'number')) {
@@ -836,14 +913,10 @@ async function dispatch(method, params) {
 
 /* ------------------------------------------------------------ popup + init */
 
-async function panelState() {
-  let tab = null
-  try {
-    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
-    if (active) tab = { id: active.id, title: active.title || '', url: active.url || '' }
-  } catch {
-    // No window in some test harnesses.
-  }
+async function panelState(windowId) {
+  await loadTabThreads()
+  const tab = await activeTab(windowId)
+  const threadId = tab ? threadForTab(tab.id) : null
   return {
     connected,
     port: settings.port,
@@ -856,13 +929,45 @@ async function panelState() {
     lastConnectedAt,
     lastCommandAt,
     activity,
-    tab
+    tab: panelTabView(tab),
+    threadId,
+    threads: threadList
   }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   if (message?.type === 'panel/state') {
-    void loadActivity().then(panelState).then(reply)
+    void loadActivity().then(() => panelState(message.windowId)).then(reply)
+    return true
+  }
+  if (message?.type === 'panel/thread') {
+    void (async () => {
+      await loadTabThreads()
+      const tab = await activeTab(message.windowId)
+      if (!tab || typeof message.threadId !== 'string' || message.threadId.length === 0) {
+        reply({ ok: false, error: 'No active tab to bind this conversation to.' })
+        return
+      }
+      await bindTab(tab.id, message.threadId)
+      broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId: tab.id, threadId: message.threadId, tab: panelTabView(tab) })
+      reply({ ok: true, threadId: message.threadId })
+    })()
+    return true
+  }
+  if (message?.type === 'panel/newThread') {
+    void (async () => {
+      await loadTabThreads()
+      const tab = await activeTab(message.windowId)
+      if (!tab) {
+        reply({ ok: false, error: 'No active tab to bind this conversation to.' })
+        return
+      }
+      const threadId = crypto.randomUUID()
+      await bindTab(tab.id, threadId)
+      broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId: tab.id, threadId, tab: panelTabView(tab) })
+      if (connected) send({ type: 'chat/list' })
+      reply({ ok: true, threadId })
+    })()
     return true
   }
   if (message?.type === 'panel/reconnect') {
@@ -885,16 +990,14 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       reply({ ok: false, error: 'Not connected to DSH.' })
       return false
     }
-    send({ type: 'chat/open' })
-    reply({
-      ok: true,
-      entries: chatEntries,
-      status: chatStatus,
-      sessionId: chatSessionId,
-      screenshot: lastScreenshot,
-      approvals: pendingApprovals,
-      questions: pendingQuestions
-    })
+    const threadId = typeof message.threadId === 'string' && message.threadId.length > 0 ? message.threadId : null
+    if (!threadId) {
+      reply({ ok: true, threadId: null, entries: [], status: 'idle', sessionId: null, approvals: [], questions: [], screenshot: lastScreenshot })
+      return false
+    }
+    send({ type: 'chat/open', threadId })
+    const cached = cacheFor(threadId)
+    reply({ ok: true, threadId, ...cached, screenshot: lastScreenshot })
     return false
   }
   if (message?.type === 'capture') {
@@ -916,7 +1019,7 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       reply({ ok: false, error: 'Not connected to DSH.' })
       return false
     }
-    send({ type: 'chat/cancel' })
+    send({ type: 'chat/cancel', threadId: message.threadId })
     reply({ ok: true })
     return false
   }
@@ -927,7 +1030,7 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     }
     // Do not drop the cached card here: the Host's snapshot removes it on
     // success, and an error broadcast must be able to restore it on rejection.
-    send({ type: 'chat/answer', id: message.id, answers: message.answers })
+    send({ type: 'chat/answer', threadId: message.threadId, id: message.id, answers: message.answers })
     reply({ ok: true })
     return false
   }
@@ -936,7 +1039,7 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       reply({ ok: false, error: 'Not connected to DSH.' })
       return false
     }
-    send({ type: 'chat/approval', id: message.id, decision: message.decision === 'allow' ? 'allow' : 'deny' })
+    send({ type: 'chat/approval', threadId: message.threadId, id: message.id, decision: message.decision === 'allow' ? 'allow' : 'deny' })
     reply({ ok: true })
     return false
   }
@@ -963,15 +1066,25 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       reply({ ok: false, error: oversize })
       return false
     }
-    chatStatus = 'working'
-    broadcastToPanels({ type: 'chat/status', status: 'working' })
-    send({
-      type: 'chat/send',
-      text,
-      ...(attachments.length > 0 ? { attachments } : {})
-    })
-    reply({ ok: true })
-    return false
+    const requested = typeof message.threadId === 'string' && message.threadId.length > 0 ? message.threadId : null
+    void (async () => {
+      const threadId = requested ?? (await ensureThreadForTab(message.tabId))
+      if (!threadId) {
+        reply({ ok: false, error: 'No active tab to attach this conversation to.' })
+        return
+      }
+      const cached = cacheFor(threadId)
+      cached.status = 'working'
+      broadcastToPanels({ type: 'chat/status', threadId, status: 'working' })
+      send({
+        type: 'chat/send',
+        threadId,
+        text,
+        ...(attachments.length > 0 ? { attachments } : {})
+      })
+      reply({ ok: true, threadId })
+    })()
+    return true
   }
   if (message?.type === 'status') {
     reply({
@@ -1079,6 +1192,22 @@ chrome.alarms?.onAlarm.addListener((alarm) => {
   }
   retry = 0
   connect()
+})
+
+async function announceTab(tabId) {
+  await loadTabThreads()
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (!tab) return
+  broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId, threadId: threadForTab(tabId), tab: panelTabView(tab) })
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void announceTab(tabId)
+})
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (!tabThreads[String(tabId)]) return
+  delete tabThreads[String(tabId)]
+  void saveTabThreads()
 })
 
 async function init() {

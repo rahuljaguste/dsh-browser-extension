@@ -15,9 +15,9 @@ between a DSH plugin and a Chrome extension.
 
 - **16 browser tools** — navigate, snapshot, click, type, press, scroll, read,
   wait, screenshot, save file, tabs, evaluate (opt-in).
-- **A chat in the side panel** — a dedicated DSH Session, streamed over the
-  bridge. Stop button, approvals, attachments, and history that survives an app
-  restart.
+- **A chat in the side panel** — one DSH Session per tab, created on demand,
+  streamed over the bridge, with a thread picker. Stop button, approvals,
+  attachments, and history that survives an app restart.
 - **Your browser, not a clone** — the extension acts on the tab you are looking
   at, with your sessions and logins.
 - **Dependency-free Host half** — plain ESM; even the WebSocket server is 250

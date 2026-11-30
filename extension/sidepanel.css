@@ -706,3 +706,36 @@ button:disabled {
   color: var(--fg);
   font-weight: 500;
 }
+
+/* ─────────────────────────────── tab bar ─────────────────────────────── */
+
+.tabbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.thread-select {
+  max-width: 46%;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--fg-soft);
+  font: inherit;
+  font-size: 11px;
+}

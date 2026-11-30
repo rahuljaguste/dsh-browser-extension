@@ -1,6 +1,9 @@
 const dot = document.getElementById('dot')
 const statusLine = document.getElementById('status')
 const versionChip = document.getElementById('version')
+const tabTitle = document.getElementById('tabTitle')
+const threadSelect = document.getElementById('threadSelect')
+const newThreadButton = document.getElementById('newThread')
 const errorBar = document.getElementById('error')
 const questionsBar = document.getElementById('questions')
 const approvalsBar = document.getElementById('approvals')
@@ -23,6 +26,10 @@ const MAX_SHOTS = 4
 
 let entries = []
 let shots = []
+let windowId = null
+let tabId = null
+let currentThreadId = null
+let threadList = []
 let pending = []
 let previewQueue = []
 const previewsByEntry = new Map()
@@ -464,10 +471,21 @@ form.addEventListener('submit', async (event) => {
     data: attachment.data
   }))
   const previews = pending.map((attachment) => ({ name: attachment.name, dataUrl: attachment.dataUrl }))
-  const reply = await chrome.runtime.sendMessage({ type: 'chat/send', text, attachments })
+  const reply = await chrome.runtime.sendMessage({
+    type: 'chat/send',
+    threadId: currentThreadId,
+    tabId,
+    text,
+    attachments
+  })
   if (!reply?.ok) {
     showError(reply?.error || 'Cannot send: the companion is not connected.')
     return
+  }
+  if (reply.threadId && reply.threadId !== currentThreadId) {
+    // The worker bound this tab to a fresh conversation for our first message.
+    currentThreadId = reply.threadId
+    renderTabBar()
   }
   input.value = ''
   input.style.height = 'auto'
@@ -555,6 +573,38 @@ async function refreshConnection() {
 }
 
 chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === 'chat/list') {
+    if (Array.isArray(message.threads)) {
+      threadList = message.threads
+      renderTabBar()
+    }
+    return false
+  }
+  if (message?.type === 'panel/tab') {
+    // Another tab became active. Only follow tabs in this panel's own window.
+    if (Number.isInteger(message.windowId) && windowId !== null && message.windowId !== windowId) return false
+    const nextThread = message.threadId ?? null
+    const sameTab = message.tabId === tabId
+    if (message.tab) {
+      tabTitle.textContent = message.tab.title || message.tab.url || ''
+      tabTitle.title = message.tab.url || ''
+      tabId = message.tab.id ?? tabId
+    }
+    if (nextThread === currentThreadId) return false
+    if (sameTab) {
+      // This tab was just bound to a fresh thread by our own first message:
+      // adopt it and let the in-flight send populate the transcript. Reopening
+      // here would race the send and could wipe the reply.
+      currentThreadId = nextThread
+      renderTabBar()
+      return false
+    }
+    void openThread(nextThread)
+    return false
+  }
+  // Every other chat frame belongs to one thread; ignore the ones that are not
+  // the conversation this panel is showing.
+  if (message?.threadId && message.threadId !== currentThreadId && message.threadId !== 'default') return false
   if (message?.type === 'chat/state') {
     disarmReplyWatchdog()
     entries = Array.isArray(message.entries) ? message.entries : []
@@ -628,26 +678,121 @@ chrome.runtime.onMessage.addListener((message) => {
   return false
 })
 
-async function boot() {
-  renderStatus()
-  await refreshConnection()
+/* ─────────────────────────────── threads ─────────────────────────────── */
+
+function renderTabBar() {
+  tabTitle.textContent = tabId === null ? '' : tabTitle.textContent
+  threadSelect.textContent = ''
+  const known = new Set(threadList.map((thread) => thread.id))
+  const options = [...threadList]
+  if (currentThreadId && !known.has(currentThreadId)) options.unshift({ id: currentThreadId, title: null })
+  for (const thread of options) {
+    const option = document.createElement('option')
+    option.value = thread.id
+    option.textContent = thread.title || 'New conversation'
+    threadSelect.append(option)
+  }
+  if (options.length === 0) {
+    const option = document.createElement('option')
+    option.value = ''
+    option.textContent = 'No conversation yet'
+    threadSelect.append(option)
+  }
+  threadSelect.value = currentThreadId ?? ''
+  threadSelect.disabled = options.length === 0
+}
+
+function renderTab(state) {
+  if (state.tab) {
+    tabId = state.tab.id
+    tabTitle.textContent = state.tab.title || state.tab.url || ''
+    tabTitle.title = state.tab.url || ''
+  } else {
+    tabId = null
+    tabTitle.textContent = ''
+  }
+  if (Array.isArray(state.threads)) threadList = state.threads
+  const next = state.threadId ?? null
+  if (next !== currentThreadId) {
+    void openThread(next)
+  } else {
+    renderTabBar()
+  }
+}
+
+/** Switch the panel to one thread (or to the empty state for `null`). */
+async function openThread(threadId) {
+  currentThreadId = threadId ?? null
+  entries = []
+  shots = []
+  previewsByEntry.clear()
+  previewQueue = []
+  approvals = []
+  questions = []
+  agentStatus = 'idle'
+  renderTranscript()
+  renderApprovals()
+  renderQuestions()
+  renderTabBar()
+  if (!currentThreadId) {
+    renderStatus()
+    return
+  }
   try {
-    const reply = await chrome.runtime.sendMessage({ type: 'chat/open' })
-    if (reply?.ok) {
-      if (Array.isArray(reply.entries)) entries = reply.entries
-      if (Array.isArray(reply.approvals)) approvals = reply.approvals
-      if (Array.isArray(reply.questions)) questions = reply.questions
-      if (reply.screenshot?.dataUrl) shots = [reply.screenshot]
+    const reply = await chrome.runtime.sendMessage({ type: 'chat/open', threadId: currentThreadId })
+    if (reply?.ok && reply.threadId === currentThreadId) {
+      entries = Array.isArray(reply.entries) ? reply.entries : []
+      approvals = Array.isArray(reply.approvals) ? reply.approvals : []
+      questions = Array.isArray(reply.questions) ? reply.questions : []
+      shots = reply.screenshot?.dataUrl ? [reply.screenshot] : []
       agentStatus = reply.status || 'idle'
       renderTranscript()
       renderApprovals()
       renderQuestions()
-      renderStatus()
+    }
+  } catch {
+    // The worker is starting; the next snapshot recovers.
+  }
+  renderStatus()
+}
+
+async function boot() {
+  renderStatus()
+  renderTabBar()
+  await refreshConnection()
+  try {
+    const win = await chrome.windows.getCurrent()
+    windowId = win?.id ?? null
+  } catch {
+    windowId = null
+  }
+  try {
+    const state = await chrome.runtime.sendMessage({ type: 'panel/state', windowId })
+    if (state) {
+      if (state.version) versionChip.textContent = `v${state.version}`
+      hostVersion = state.hostVersion ?? hostVersion
+      renderTab(state)
     }
   } catch {
     // The worker is starting; polling recovers.
   }
 }
+
+threadSelect.addEventListener('change', () => {
+  const threadId = threadSelect.value
+  if (!threadId || threadId === currentThreadId) return
+  void (async () => {
+    await chrome.runtime.sendMessage({ type: 'panel/thread', windowId, threadId })
+    await openThread(threadId)
+  })()
+})
+
+newThreadButton.addEventListener('click', () => {
+  void (async () => {
+    const reply = await chrome.runtime.sendMessage({ type: 'panel/newThread', windowId })
+    if (reply?.ok && reply.threadId) await openThread(reply.threadId)
+  })()
+})
 
 void boot()
 setInterval(refreshConnection, 2500)

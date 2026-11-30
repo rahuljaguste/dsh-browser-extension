@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0
+
+- Per-tab conversations. Each Chromium tab is bound to its own DSH Session,
+  created on demand on the first message, with a picker in the panel to switch
+  threads or start a new one for the tab. Tab ids are per browser session, so
+  after a browser restart tabs start fresh while earlier threads stay listed.
+- The Host now tags every chat frame with its `threadId`; the worker keeps a
+  per-thread cache and follows the active tab of the panel's window.
+
+
 ## 0.10.5
 
 - Security: snapshot headers and hrefs now redact bearer-like URL query

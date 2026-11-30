@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { createBridge } from './lib/bridge.js'
-import { createChat } from './lib/chat.js'
+import { createThreads } from './lib/threads.js'
 import { registerBrowserTools } from './lib/tools.js'
 
 /** Plugin name registered with the Loader. */
@@ -60,7 +60,7 @@ export function apply(ctx, config = {}) {
     return () => bridge.stop()
   })
 
-  const chat = createChat({
+  const threads = createThreads({
     ctx,
     cwd: typeof config.chatCwd === 'string' && config.chatCwd.length > 0 ? config.chatCwd : homedir(),
     ...(typeof config.attachmentDir === 'string' && config.attachmentDir.length > 0 ? { attachmentDir: config.attachmentDir } : {}),
@@ -75,39 +75,52 @@ export function apply(ctx, config = {}) {
   })
 
   ctx.effect(() => {
-    const off = chat.subscribe((message) => bridge.broadcast(message))
+    const off = threads.subscribe((message) => bridge.broadcast(message))
+    void threads.load()
     return () => {
       off()
-      chat.dispose()
+      threads.dispose()
     }
   })
 
-  bridge.setDisconnectHandler(() => chat.handleExtensionDisconnect())
+  bridge.setDisconnectHandler(() => threads.disconnectAll())
+
+  /** Resolve the thread a frame belongs to; older panels send no id. */
+  function threadIdOf(message) {
+    return typeof message?.threadId === 'string' && message.threadId.length > 0 ? message.threadId : 'default'
+  }
+
+  /** A thread snapshot plus the picker's thread list. */
+  function panelSnapshot(threadId) {
+    return { ...threads.snapshot(threadId), threads: threads.list() }
+  }
 
   bridge.setChatHandler(async (message) => {
+    if (message.type === 'chat/list') return { type: 'chat/list', threads: threads.list() }
+    const threadId = threadIdOf(message)
     if (message.type === 'chat/open') {
-      await chat.prepare()
-      return chat.snapshot()
+      await threads.open(threadId)
+      return panelSnapshot(threadId)
     }
     if (message.type === 'chat/cancel') {
-      await chat.cancel()
-      return chat.snapshot()
+      await threads.cancel(threadId)
+      return panelSnapshot(threadId)
     }
     if (message.type === 'chat/approval') {
-      if (!chat.answerApproval(message.id, message.decision)) {
+      if (!threads.answerApproval(threadId, message.id, message.decision)) {
         throw new Error('That approval is no longer pending.')
       }
-      return chat.snapshot()
+      return panelSnapshot(threadId)
     }
     if (message.type === 'chat/answer') {
-      if (!chat.answerQuestion(message.id, message.answers)) {
+      if (!threads.answerQuestion(threadId, message.id, message.answers)) {
         throw new Error('That answer is no longer valid. Reopen the card and try again.')
       }
-      return chat.snapshot()
+      return panelSnapshot(threadId)
     }
-    await chat.send(message.text, message.attachments)
-    return chat.snapshot()
-  }, () => chat.snapshot().status)
+    await threads.send(threadId, message.text, message.attachments)
+    return panelSnapshot(threadId)
+  }, (message) => threads.statusOf(threadIdOf(message)))
 
   ctx.effect(() => {
     const disposers = registerBrowserTools(ctx, bridge, {
