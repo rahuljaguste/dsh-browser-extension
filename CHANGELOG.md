@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.1
+
+- Screenshots now render inline where they were captured, between the tool row
+  and the following reply, and are attributed to the thread of the tab they came
+  from.
+- `ask_user_question` cards render in the transcript at the point they were
+  asked instead of in a dock above the composer; plan-review detail is shown
+  inside the card.
+
+
 ## 0.11.0
 
 - Per-tab conversations. Each Chromium tab is bound to its own DSH Session,

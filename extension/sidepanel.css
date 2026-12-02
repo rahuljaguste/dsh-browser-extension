@@ -739,3 +739,21 @@ button:disabled {
   font: inherit;
   font-size: 11px;
 }
+
+.transcript .question {
+  margin: 2px 0;
+}
+
+.q-detail {
+  margin: 0 0 8px;
+  padding: 7px 8px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}

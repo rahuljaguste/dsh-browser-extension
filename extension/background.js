@@ -504,7 +504,10 @@ function connect() {
         at: message.at || new Date().toISOString()
       }
       void chrome.storage.session.set({ lastScreenshot }).catch(() => {})
-      broadcastToPanels({ type: 'screenshot', ...lastScreenshot })
+      // Attribute the image to the thread bound to the tab it came from, so it
+      // lands at the right point in the right transcript.
+      const threadId = Number.isInteger(message.tabId) ? threadForTab(message.tabId) : null
+      broadcastToPanels({ type: 'screenshot', ...lastScreenshot, ...(threadId ? { threadId } : {}) })
       return
     }
     if (message?.type === 'chat/error') {
@@ -856,7 +859,7 @@ async function dispatch(method, params) {
       await sleep(200)
       const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
       const current = await chrome.tabs.get(tab.id)
-      return { dataUrl, url: current.url, title: current.title }
+      return { dataUrl, url: current.url, title: current.title, tabId: current.id }
     }
     case 'file.download': {
       // Only files this Host offers on its own configured loopback port.

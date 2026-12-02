@@ -5,7 +5,6 @@ const tabTitle = document.getElementById('tabTitle')
 const threadSelect = document.getElementById('threadSelect')
 const newThreadButton = document.getElementById('newThread')
 const errorBar = document.getElementById('error')
-const questionsBar = document.getElementById('questions')
 const approvalsBar = document.getElementById('approvals')
 const transcript = document.getElementById('transcript')
 const emptyState = document.getElementById('empty')
@@ -25,7 +24,6 @@ const MAX_TOTAL_ATTACHMENT_BYTES = 40 * 1024 * 1024
 const MAX_SHOTS = 4
 
 let entries = []
-let shots = []
 let windowId = null
 let tabId = null
 let currentThreadId = null
@@ -34,7 +32,6 @@ let pending = []
 let previewQueue = []
 const previewsByEntry = new Map()
 let approvals = []
-let questions = []
 let connected = false
 let agentStatus = 'idle'
 let port = null
@@ -158,7 +155,7 @@ function renderTranscript() {
   const previousScrollTop = transcript.scrollTop
   transcript.textContent = ''
   const display = toDisplay(entries)
-  if (display.length === 0 && shots.length === 0) {
+  if (display.length === 0) {
     transcript.append(emptyState)
     jumpButton.hidden = true
     return
@@ -166,17 +163,11 @@ function renderTranscript() {
   for (const entry of display) {
     if (entry.role === 'user' || entry.role === 'assistant') transcript.append(messageNode(entry))
     else if (entry.role === 'error') transcript.append(el('div', 'msg error', entry.text))
+    else if (entry.role === 'image') transcript.append(shotNode(entry))
+    else if (entry.role === 'question') transcript.append(questionCard(entry.question))
     else transcript.append(toolRow(entry))
   }
-  for (const shot of shots) {
-    const figure = el('figure', 'shot')
-    const image = document.createElement('img')
-    image.src = shot.dataUrl
-    image.alt = 'Page screenshot'
-    figure.append(image, el('figcaption', null, shot.path || ''))
-    transcript.append(figure)
-  }
-  if (nearBottom || shots.length > 0) {
+  if (nearBottom) {
     transcript.scrollTop = transcript.scrollHeight
     jumpButton.hidden = true
   } else {
@@ -259,6 +250,24 @@ async function answerApproval(id, decision) {
   }
 }
 
+function shotNode(entry) {
+  const figure = el('figure', 'shot')
+  const image = document.createElement('img')
+  image.src = entry.dataUrl
+  image.alt = 'Page screenshot'
+  figure.append(image, el('figcaption', null, entry.path || ''))
+  return figure
+}
+
+/** Keep the transcript bounded: only the newest screenshots stay inline. */
+function appendImage(dataUrl, path) {
+  const images = entries.filter((entry) => entry.role === 'image')
+  const drop = new Set(images.slice(0, Math.max(0, images.length - (MAX_SHOTS - 1))).map((entry) => entry.id))
+  const kept = entries.filter((entry) => !drop.has(entry.id))
+  entries = [...kept, { id: `shot-${Date.now()}-${Math.random().toString(16).slice(2)}`, role: 'image', dataUrl, path }]
+  renderTranscript()
+}
+
 /* ─────────────────────────────── questions ───────────────────────────── */
 
 /**
@@ -266,100 +275,103 @@ async function answerApproval(id, decision) {
  * card is one batch; a single single-select question answers on click, anything
  * larger gets an explicit submit so a stray click cannot skip the rest.
  */
-function renderQuestions() {
-  questionsBar.textContent = ''
-  questionsBar.hidden = questions.length === 0
+function questionCard(payload) {
+  const card = el('div', 'question')
+  const head = el('div', 'question-head')
+  head.append(el('span', 'question-title', 'Question'))
+  const only = payload.questions[0]
+  if (payload.questions.length === 1 && only?.header) head.append(el('span', 'question-header', only.header))
+  card.append(head)
 
-  for (const payload of questions) {
-    const card = el('div', 'question')
-    const head = el('div', 'question-head')
-    head.append(el('span', 'question-title', 'Question'))
-    const only = payload.questions[0]
-    if (payload.questions.length === 1 && only?.header) head.append(el('span', 'question-header', only.header))
-    card.append(head)
+  const answers = new Map()
+  for (const question of payload.questions) answers.set(question.id, { selected: new Set(), custom: '' })
 
-    const answers = new Map()
-    for (const question of payload.questions) answers.set(question.id, { selected: new Set(), custom: '' })
-
-    const submitBatch = () => {
-      answerQuestion(payload.id, payload.questions.map((question) => {
-        const entry = answers.get(question.id)
-        return {
-          id: question.id,
-          selected: [...entry.selected],
-          ...(entry.custom.trim() ? { custom: entry.custom.trim() } : {})
-        }
-      }))
-    }
-
-    for (const question of payload.questions) {
-      const block = el('div', 'q-block')
-      block.append(el('p', 'question-text', question.question))
-      // Plan reviews carry the plan markdown in `detail`; show it before the
-      // approve/decline options so the decision is informed.
-      if (question.detail) block.append(el('div', 'q-detail', question.detail))
-
-      if (Array.isArray(question.options) && question.options.length > 0) {
-        const options = el('div', 'q-options')
-        for (const option of question.options) {
-          const button = el('button', 'q-option')
-          button.type = 'button'
-          button.append(el('span', null, option.label))
-          if (option.description) button.append(el('span', 'q-desc', option.description))
-          button.addEventListener('click', () => {
-            const entry = answers.get(question.id)
-            if (question.multiSelect) {
-              if (entry.selected.has(option.label)) entry.selected.delete(option.label)
-              else entry.selected.add(option.label)
-              button.classList.toggle('selected', entry.selected.has(option.label))
-              return
-            }
-            for (const sibling of options.children) sibling.classList.remove('selected')
-            entry.selected = new Set([option.label])
-            button.classList.add('selected')
-            if (payload.questions.length === 1) submitBatch()
-          })
-          options.append(button)
-        }
-        block.append(options)
+  const submitBatch = () => {
+    answerQuestion(payload.id, payload.questions.map((question) => {
+      const entry = answers.get(question.id)
+      return {
+        id: question.id,
+        selected: [...entry.selected],
+        ...(entry.custom.trim() ? { custom: entry.custom.trim() } : {})
       }
+    }))
+  }
 
-      const custom = document.createElement('input')
-      custom.className = 'q-custom'
-      custom.type = 'text'
-      custom.placeholder = 'Other answer…'
-      custom.addEventListener('input', () => {
-        answers.get(question.id).custom = custom.value
-      })
-      block.append(custom)
-      card.append(block)
+  for (const question of payload.questions) {
+    const block = el('div', 'q-block')
+    block.append(el('p', 'question-text', question.question))
+    if (typeof question.detail === 'string' && question.detail.length > 0) {
+      block.append(el('pre', 'q-detail', question.detail))
     }
 
-    const actions = el('div', 'q-actions')
-    const answer = el('button', null, 'Answer')
-    answer.type = 'button'
-    answer.addEventListener('click', submitBatch)
-    const skip = el('button', 'ghost', 'Skip')
-    skip.type = 'button'
-    skip.addEventListener('click', () => {
-      answerQuestion(payload.id, payload.questions.map((question) => ({ id: question.id, selected: [] })))
+    if (Array.isArray(question.options) && question.options.length > 0) {
+      const options = el('div', 'q-options')
+      for (const option of question.options) {
+        const button = el('button', 'q-option')
+        button.type = 'button'
+        button.append(el('span', null, option.label))
+        if (option.description) button.append(el('span', 'q-desc', option.description))
+        button.addEventListener('click', () => {
+          const entry = answers.get(question.id)
+          if (question.multiSelect) {
+            if (entry.selected.has(option.label)) entry.selected.delete(option.label)
+            else entry.selected.add(option.label)
+            button.classList.toggle('selected', entry.selected.has(option.label))
+            return
+          }
+          for (const sibling of options.children) sibling.classList.remove('selected')
+          entry.selected = new Set([option.label])
+          button.classList.add('selected')
+          if (payload.questions.length === 1) submitBatch()
+        })
+        options.append(button)
+      }
+      block.append(options)
+    }
+
+    const custom = document.createElement('input')
+    custom.className = 'q-custom'
+    custom.type = 'text'
+    custom.placeholder = 'Other answer…'
+    custom.addEventListener('input', () => {
+      answers.get(question.id).custom = custom.value
     })
-    actions.append(answer, skip)
-    card.append(actions)
-    questionsBar.append(card)
+    block.append(custom)
+    card.append(block)
   }
+
+  const actions = el('div', 'q-actions')
+  const answer = el('button', null, 'Answer')
+  answer.type = 'button'
+  answer.addEventListener('click', submitBatch)
+  const skip = el('button', 'ghost', 'Skip')
+  skip.type = 'button'
+  skip.addEventListener('click', () => {
+    answerQuestion(payload.id, payload.questions.map((question) => ({ id: question.id, selected: [] })))
+  })
+  actions.append(answer, skip)
+  card.append(actions)
+  return card
+}
+
+function questionEntries(payloads) {
+  return (Array.isArray(payloads) ? payloads : []).map((payload) => ({
+    id: `q-${payload.id}`,
+    role: 'question',
+    question: payload
+  }))
 }
 
 async function answerQuestion(id, batch) {
-  const previous = questions
-  questions = questions.filter((entry) => entry.id !== id)
-  renderQuestions()
+  const previous = entries
+  entries = entries.filter((entry) => !(entry.role === 'question' && entry.question.id === id))
+  renderTranscript()
   try {
-    const reply = await chrome.runtime.sendMessage({ type: 'chat/answer', id, answers: batch })
+    const reply = await chrome.runtime.sendMessage({ type: 'chat/answer', threadId: currentThreadId, id, answers: batch })
     if (reply && reply.ok === false) throw new Error(reply.error || 'Could not send the answer.')
   } catch (error) {
-    questions = previous
-    renderQuestions()
+    entries = previous
+    renderTranscript()
     showError(String(error?.message ?? error))
   }
 }
@@ -438,15 +450,14 @@ function renderPending() {
 
 function watchForCapture(entry) {
   if (entry?.role !== 'tool' || entry.name !== 'browser_screenshot') return
-  const before = shots.filter((shot) => !shot.local).length
+  const before = entries.filter((entry) => entry.role === 'image').length
   clearTimeout(shotWatch)
   shotWatch = setTimeout(async () => {
-    if (shots.filter((shot) => !shot.local).length > before) return
+    if (entries.filter((entry) => entry.role === 'image').length > before) return
     try {
       const result = await chrome.runtime.sendMessage({ type: 'capture' })
       if (result?.ok && result.dataUrl) {
-        shots = [...shots, { path: 'captured by the panel', dataUrl: result.dataUrl, local: true }].slice(-MAX_SHOTS)
-        renderTranscript()
+        appendImage(result.dataUrl, 'captured by the panel')
       }
     } catch {
       // The worker may be restarting.
@@ -616,8 +627,10 @@ chrome.runtime.onMessage.addListener((message) => {
       renderApprovals()
     }
     if (Array.isArray(message.questions)) {
-      questions = message.questions
-      renderQuestions()
+      entries = [
+        ...entries.filter((entry) => entry.role !== 'question'),
+        ...questionEntries(message.questions)
+      ]
     }
     renderTranscript()
     renderStatus()
@@ -646,13 +659,16 @@ chrome.runtime.onMessage.addListener((message) => {
     return false
   }
   if (message?.type === 'chat/question' && message.question) {
-    questions = [...questions.filter((entry) => entry.id !== message.question.id), message.question]
-    renderQuestions()
+    entries = [
+      ...entries.filter((entry) => !(entry.role === 'question' && entry.question.id === message.question.id)),
+      ...questionEntries([message.question])
+    ]
+    renderTranscript()
     return false
   }
   if (message?.type === 'chat/question/clear') {
-    questions = questions.filter((entry) => entry.id !== message.id)
-    renderQuestions()
+    entries = entries.filter((entry) => !(entry.role === 'question' && entry.question.id === message.id))
+    renderTranscript()
     return false
   }
   if (message?.type === 'chat/approval/clear') {
@@ -661,8 +677,7 @@ chrome.runtime.onMessage.addListener((message) => {
     return false
   }
   if (message?.type === 'screenshot' && message.dataUrl) {
-    shots = [...shots.filter((shot) => !shot.local), { path: message.path, dataUrl: message.dataUrl }].slice(-MAX_SHOTS)
-    renderTranscript()
+    appendImage(message.dataUrl, message.path)
     return false
   }
   if (message?.type === 'chat/error') {
@@ -724,15 +739,12 @@ function renderTab(state) {
 async function openThread(threadId) {
   currentThreadId = threadId ?? null
   entries = []
-  shots = []
   previewsByEntry.clear()
   previewQueue = []
   approvals = []
-  questions = []
   agentStatus = 'idle'
   renderTranscript()
   renderApprovals()
-  renderQuestions()
   renderTabBar()
   if (!currentThreadId) {
     renderStatus()
@@ -743,12 +755,18 @@ async function openThread(threadId) {
     if (reply?.ok && reply.threadId === currentThreadId) {
       entries = Array.isArray(reply.entries) ? reply.entries : []
       approvals = Array.isArray(reply.approvals) ? reply.approvals : []
-      questions = Array.isArray(reply.questions) ? reply.questions : []
-      shots = reply.screenshot?.dataUrl ? [reply.screenshot] : []
+      if (Array.isArray(reply.questions) && reply.questions.length > 0) {
+        entries = [...entries, ...questionEntries(reply.questions)]
+      }
+      if (reply.screenshot?.dataUrl) {
+        entries = [
+          ...entries,
+          { id: 'shot-open', role: 'image', dataUrl: reply.screenshot.dataUrl, path: reply.screenshot.path }
+        ]
+      }
       agentStatus = reply.status || 'idle'
       renderTranscript()
       renderApprovals()
-      renderQuestions()
     }
   } catch {
     // The worker is starting; the next snapshot recovers.
