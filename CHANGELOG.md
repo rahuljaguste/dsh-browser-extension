@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.2
+
+- Screenshots survive a tab switch: the worker keeps the last two images per
+  thread and replays them when the thread is reopened.
+- Docs: thread storage (`threads.json`, `threads/<id>.json`) replaces the stale
+  `chat.json` references, and the worker's per-thread cache is bounded.
+
+
 ## 0.11.1
 
 - Screenshots now render inline where they were captured, between the tool row

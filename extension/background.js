@@ -121,12 +121,21 @@ function redactText(value) {
 
 /* --------------------------------------------------------------- threads */
 
+const MAX_CACHED_THREADS = 20
+
+const MAX_IMAGES_PER_THREAD = 2
+const MAX_CACHED_IMAGES = 20
+
 function cacheFor(threadId) {
   const key = threadId || 'default'
   let cached = chatCache.get(key)
   if (!cached) {
-    cached = { entries: [], status: 'idle', sessionId: null, approvals: [], questions: [] }
+    cached = { entries: [], status: 'idle', sessionId: null, approvals: [], questions: [], images: [] }
     chatCache.set(key, cached)
+    // Keep only recent threads; the Host replays any thread on open.
+    while (chatCache.size > MAX_CACHED_THREADS) {
+      chatCache.delete(chatCache.keys().next().value)
+    }
   }
   return cached
 }
@@ -188,6 +197,20 @@ async function ensureThreadForTab(tabId) {
   await bindTab(tab.id, threadId)
   broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId: tab.id, threadId, tab: panelTabView(tab) })
   return threadId
+}
+
+/** Keep recent inline images per thread so switching back restores them. */
+function rememberImage(threadId, entry) {
+  const cached = cacheFor(threadId)
+  cached.images = [...cached.images, entry].slice(-MAX_IMAGES_PER_THREAD)
+  let total = 0
+  for (const value of chatCache.values()) total += value.images.length
+  while (total > MAX_CACHED_IMAGES) {
+    const oldest = [...chatCache.values()].find((value) => value.images.length > 0)
+    if (!oldest) break
+    oldest.images.shift()
+    total -= 1
+  }
 }
 
 function setThreadList(threads) {
@@ -507,6 +530,14 @@ function connect() {
       // Attribute the image to the thread bound to the tab it came from, so it
       // lands at the right point in the right transcript.
       const threadId = Number.isInteger(message.tabId) ? threadForTab(message.tabId) : null
+      if (threadId) {
+        rememberImage(threadId, {
+          id: `img-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          role: 'image',
+          dataUrl: message.dataUrl,
+          path: message.path
+        })
+      }
       broadcastToPanels({ type: 'screenshot', ...lastScreenshot, ...(threadId ? { threadId } : {}) })
       return
     }

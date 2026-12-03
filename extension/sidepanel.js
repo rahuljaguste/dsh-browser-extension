@@ -696,7 +696,6 @@ chrome.runtime.onMessage.addListener((message) => {
 /* ─────────────────────────────── threads ─────────────────────────────── */
 
 function renderTabBar() {
-  tabTitle.textContent = tabId === null ? '' : tabTitle.textContent
   threadSelect.textContent = ''
   const known = new Set(threadList.map((thread) => thread.id))
   const options = [...threadList]
@@ -758,12 +757,12 @@ async function openThread(threadId) {
       if (Array.isArray(reply.questions) && reply.questions.length > 0) {
         entries = [...entries, ...questionEntries(reply.questions)]
       }
-      if (reply.screenshot?.dataUrl) {
-        entries = [
-          ...entries,
-          { id: 'shot-open', role: 'image', dataUrl: reply.screenshot.dataUrl, path: reply.screenshot.path }
-        ]
-      }
+      const restored = Array.isArray(reply.images) && reply.images.length > 0
+        ? reply.images
+        : (reply.screenshot?.dataUrl
+            ? [{ id: 'shot-open', role: 'image', dataUrl: reply.screenshot.dataUrl, path: reply.screenshot.path }]
+            : [])
+      if (restored.length > 0) entries = [...entries, ...restored]
       agentStatus = reply.status || 'idle'
       renderTranscript()
       renderApprovals()

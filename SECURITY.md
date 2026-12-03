@@ -67,7 +67,9 @@ bridge clears the map when it stops.
 | Path | Mode | Notes |
 |---|---|---|
 | `storages/browser-companion.json` | `0600` | pairing token + port |
-| `browser-companion/chat.json` | `0600` | sidebar Session id |
+| `browser-companion/threads.json` | `0600` | thread titles + recency |
+| `browser-companion/threads/<id>.json` | `0600` | Session id for one tab's conversation |
+| `browser-companion/chat.json` | `0600` | legacy single-thread id (unused; safe to delete) |
 | `browser-companion/screenshots/` | `0700` dir, `0600` files | captures can be sensitive |
 | `browser-companion/attachments/` | `0700` dir, `0600` files | verbatim user files |
 

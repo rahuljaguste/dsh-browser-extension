@@ -203,8 +203,9 @@ the model or panel. Relative snapshot hrefs are resolved against the page first.
 
 ### The side panel
 
-- One dedicated Session, created on first send and remembered in
-  `<DSH_HOME>/browser-companion/chat.json`.
+- One Session per tab, created on first send and remembered in
+  `<DSH_HOME>/browser-companion/threads/<threadId>.json`, with titles and recency
+  in `threads.json` beside it.
 - **Stop** cancels the turn. **Approvals** for that Session appear as cards and
   fail closed if ignored for five minutes.
 - **History** is replayed from the durable log when the panel opens, so an app
