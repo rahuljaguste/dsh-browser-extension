@@ -524,6 +524,7 @@ function connect() {
       lastScreenshot = {
         path: message.path,
         dataUrl: message.dataUrl,
+        tabId: Number.isInteger(message.tabId) ? message.tabId : null,
         at: message.at || new Date().toISOString()
       }
       void chrome.storage.session.set({ lastScreenshot }).catch(() => {})
@@ -535,7 +536,8 @@ function connect() {
           id: `img-${Date.now()}-${Math.random().toString(16).slice(2)}`,
           role: 'image',
           dataUrl: message.dataUrl,
-          path: message.path
+          path: message.path,
+          tabId: Number.isInteger(message.tabId) ? message.tabId : null
         })
       }
       broadcastToPanels({ type: 'screenshot', ...lastScreenshot, ...(threadId ? { threadId } : {}) })
@@ -1041,7 +1043,8 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       try {
         const win = await chrome.windows.getLastFocused()
         const dataUrl = await chrome.tabs.captureVisibleTab(win?.id, { format: 'png' })
-        reply({ ok: true, dataUrl })
+        const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+        reply({ ok: true, dataUrl, tabId: active?.id ?? null })
       } catch (error) {
         reply({ ok: false, error: trimChromeError(error) })
       }

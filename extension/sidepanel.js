@@ -250,21 +250,32 @@ async function answerApproval(id, decision) {
   }
 }
 
+function shotCaption(entry) {
+  const path = entry.path || ''
+  return Number.isInteger(entry.tabId) ? `tab ${entry.tabId} · ${path}` : path
+}
+
 function shotNode(entry) {
   const figure = el('figure', 'shot')
   const image = document.createElement('img')
   image.src = entry.dataUrl
-  image.alt = 'Page screenshot'
-  figure.append(image, el('figcaption', null, entry.path || ''))
+  image.alt = Number.isInteger(entry.tabId) ? `Screenshot of tab ${entry.tabId}` : 'Page screenshot'
+  figure.append(image, el('figcaption', null, shotCaption(entry)))
   return figure
 }
 
 /** Keep the transcript bounded: only the newest screenshots stay inline. */
-function appendImage(dataUrl, path) {
+function appendImage(dataUrl, path, tabId = null) {
   const images = entries.filter((entry) => entry.role === 'image')
   const drop = new Set(images.slice(0, Math.max(0, images.length - (MAX_SHOTS - 1))).map((entry) => entry.id))
   const kept = entries.filter((entry) => !drop.has(entry.id))
-  entries = [...kept, { id: `shot-${Date.now()}-${Math.random().toString(16).slice(2)}`, role: 'image', dataUrl, path }]
+  entries = [...kept, {
+    id: `shot-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    role: 'image',
+    dataUrl,
+    path,
+    tabId: Number.isInteger(tabId) ? tabId : null
+  }]
   renderTranscript()
 }
 
@@ -457,7 +468,7 @@ function watchForCapture(entry) {
     try {
       const result = await chrome.runtime.sendMessage({ type: 'capture' })
       if (result?.ok && result.dataUrl) {
-        appendImage(result.dataUrl, 'captured by the panel')
+        appendImage(result.dataUrl, 'captured by the panel', result.tabId ?? null)
       }
     } catch {
       // The worker may be restarting.
@@ -677,7 +688,7 @@ chrome.runtime.onMessage.addListener((message) => {
     return false
   }
   if (message?.type === 'screenshot' && message.dataUrl) {
-    appendImage(message.dataUrl, message.path)
+    appendImage(message.dataUrl, message.path, message.tabId ?? null)
     return false
   }
   if (message?.type === 'chat/error') {
@@ -760,7 +771,13 @@ async function openThread(threadId) {
       const restored = Array.isArray(reply.images) && reply.images.length > 0
         ? reply.images
         : (reply.screenshot?.dataUrl
-            ? [{ id: 'shot-open', role: 'image', dataUrl: reply.screenshot.dataUrl, path: reply.screenshot.path }]
+            ? [{
+                id: 'shot-open',
+                role: 'image',
+                dataUrl: reply.screenshot.dataUrl,
+                path: reply.screenshot.path,
+                tabId: reply.screenshot.tabId ?? null
+              }]
             : [])
       if (restored.length > 0) entries = [...entries, ...restored]
       agentStatus = reply.status || 'idle'

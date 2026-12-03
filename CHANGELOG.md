@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.3
+
+- Screenshots carry their tab: the caption reads `tab <id> · <path>`, the image
+  alt text names the tab, the saved file is `shot-tab-<id>-<stamp>.png`, and the
+  per-thread image cache keeps the id so the prefix survives a switch.
+
+
 ## 0.11.2
 
 - Screenshots survive a tab switch: the worker keeps the last two images per

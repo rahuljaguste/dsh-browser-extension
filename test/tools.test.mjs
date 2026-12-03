@@ -27,7 +27,7 @@ let downloadFailure = null
 const bridge = {
   async call(method, params) {
     calls.push({ method, params })
-    if (method === 'tab.screenshot') return { dataUrl: onePixel, url: 'https://example.com/', title: 'Example' }
+    if (method === 'tab.screenshot') return { dataUrl: onePixel, url: 'https://example.com/', title: 'Example', tabId: 4242 }
     if (method === 'file.download') {
       if (downloadFailure) throw new Error(downloadFailure)
       return { downloadId: 7 }
@@ -77,6 +77,7 @@ check('screenshot file is owner-only (0600)', (fileInfo.mode & 0o777) === 0o600,
 const dirInfo = await stat(shots)
 check('screenshot directory is owner-only (0700)', (dirInfo.mode & 0o777) === 0o700, (dirInfo.mode & 0o777).toString(8))
 check('screenshot content is a PNG', (await readFile(shot.path)).subarray(1, 4).toString() === 'PNG')
+check('screenshot file name is prefixed with the tab id', shot.path.includes('shot-tab-4242-'), shot.path)
 check('capture is mirrored to the panel', broadcasts.some((message) => message.type === 'screenshot'))
 
 const status = await call('browser_status')
