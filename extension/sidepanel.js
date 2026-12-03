@@ -495,8 +495,7 @@ form.addEventListener('submit', async (event) => {
   const previews = pending.map((attachment) => ({ name: attachment.name, dataUrl: attachment.dataUrl }))
   const reply = await chrome.runtime.sendMessage({
     type: 'chat/send',
-    threadId: currentThreadId,
-    tabId,
+    windowId,
     text,
     attachments
   })

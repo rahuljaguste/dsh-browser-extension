@@ -164,6 +164,41 @@ function threadForTab(tabId) {
   return tabThreads[String(tabId)] ?? null
 }
 
+/**
+ * Session ids derive from the tab, so a fresh tab can never inherit another
+ * tab's history. The launch id keeps ids distinct across browser restarts,
+ * where Chromium starts tab ids over from 1.
+ */
+let launchId = null
+
+async function getLaunchId() {
+  if (launchId) return launchId
+  try {
+    const stored = await chrome.storage.session.get('launchId')
+    if (typeof stored.launchId === 'string' && stored.launchId.length > 0) {
+      launchId = stored.launchId
+      return launchId
+    }
+  } catch {
+    // Session storage is best-effort.
+  }
+  launchId = crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+  try {
+    await chrome.storage.session.set({ launchId })
+  } catch {
+    // Session storage is best-effort.
+  }
+  return launchId
+}
+
+/** The thread a tab uses: an explicit override, else the tab-derived id. */
+async function threadIdForTab(tabId) {
+  if (!Number.isInteger(tabId)) return null
+  const override = threadForTab(tabId)
+  if (override) return override
+  return `tab-${await getLaunchId()}-${tabId}`
+}
+
 async function bindTab(tabId, threadId) {
   if (!Number.isInteger(tabId) || typeof threadId !== 'string') return
   tabThreads[String(tabId)] = threadId
@@ -185,18 +220,11 @@ function panelTabView(tab) {
   return tab ? { id: tab.id, title: tab.title || '', url: tab.url || '' } : null
 }
 
-async function ensureThreadForTab(tabId) {
+async function ensureThreadForWindow(windowId) {
   await loadTabThreads()
-  const tab = Number.isInteger(tabId)
-    ? await chrome.tabs.get(tabId).catch(() => null)
-    : await activeTab()
+  const tab = await activeTab(windowId)
   if (!tab) return null
-  const existing = threadForTab(tab.id)
-  if (existing) return existing
-  const threadId = crypto.randomUUID()
-  await bindTab(tab.id, threadId)
-  broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId: tab.id, threadId, tab: panelTabView(tab) })
-  return threadId
+  return await threadIdForTab(tab.id)
 }
 
 /** Keep recent inline images per thread so switching back restores them. */
@@ -332,7 +360,7 @@ function connect() {
     // this socket: a local process that squats the port would receive it.
   }
 
-  ws.onmessage = (event) => {
+  ws.onmessage = async (event) => {
     if (socket !== ws) return
     lastMessageAt = Date.now()
     let message
@@ -530,7 +558,7 @@ function connect() {
       void chrome.storage.session.set({ lastScreenshot }).catch(() => {})
       // Attribute the image to the thread bound to the tab it came from, so it
       // lands at the right point in the right transcript.
-      const threadId = Number.isInteger(message.tabId) ? threadForTab(message.tabId) : null
+      const threadId = Number.isInteger(message.tabId) ? await threadIdForTab(message.tabId) : null
       if (threadId) {
         rememberImage(threadId, {
           id: `img-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -952,7 +980,7 @@ async function dispatch(method, params) {
 async function panelState(windowId) {
   await loadTabThreads()
   const tab = await activeTab(windowId)
-  const threadId = tab ? threadForTab(tab.id) : null
+  const threadId = tab ? await threadIdForTab(tab.id) : null
   return {
     connected,
     port: settings.port,
@@ -1103,9 +1131,10 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       reply({ ok: false, error: oversize })
       return false
     }
-    const requested = typeof message.threadId === 'string' && message.threadId.length > 0 ? message.threadId : null
     void (async () => {
-      const threadId = requested ?? (await ensureThreadForTab(message.tabId))
+      // Always resolve from the active tab: a panel that has not processed the
+      // latest tab event must not send (or display) the previous tab's thread.
+      const threadId = await ensureThreadForWindow(message.windowId)
       if (!threadId) {
         reply({ ok: false, error: 'No active tab to attach this conversation to.' })
         return
@@ -1235,7 +1264,7 @@ async function announceTab(tabId) {
   await loadTabThreads()
   const tab = await chrome.tabs.get(tabId).catch(() => null)
   if (!tab) return
-  broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId, threadId: threadForTab(tabId), tab: panelTabView(tab) })
+  broadcastToPanels({ type: 'panel/tab', windowId: tab.windowId, tabId, threadId: await threadIdForTab(tabId), tab: panelTabView(tab) })
 }
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {

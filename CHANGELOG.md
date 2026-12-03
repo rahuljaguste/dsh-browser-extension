@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.4
+
+- Session ids derive from the tab (`tab-<launch>-<tabId>`), so a newly opened
+  tab can never inherit another tab's history. The worker resolves the thread at
+  send time from the active tab instead of trusting the panel's remembered id,
+  which is what let a stale panel display the previous tab's transcript.
+- A tab with no history opens an empty thread without occupying a row in the
+  picker; an explicit pick still binds a tab to an older conversation.
+
+
 ## 0.11.3
 
 - Screenshots carry their tab: the caption reads `tab <id> · <path>`, the image

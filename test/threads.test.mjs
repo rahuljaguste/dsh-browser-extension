@@ -66,6 +66,10 @@ const threads = createThreads({ ctx, cwd: '/tmp', baseDir })
 const events = []
 threads.subscribe((message) => events.push(message))
 
+const empty = await threads.open('tab-fresh')
+check('opening an untouched tab yields an empty thread', empty.entries.length === 0 && empty.title === null)
+check('an untouched thread is not listed', !threads.list().some((thread) => thread.id === 'tab-fresh'))
+
 const first = await threads.open('tab-a')
 check('open reports an empty thread', first.threadId === 'tab-a' && first.status === 'idle' && first.entries.length === 0)
 

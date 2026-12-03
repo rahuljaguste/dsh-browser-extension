@@ -99,8 +99,10 @@ export function apply(ctx, config = {}) {
     if (message.type === 'chat/list') return { type: 'chat/list', threads: threads.list() }
     const threadId = threadIdOf(message)
     if (message.type === 'chat/open') {
-      await threads.open(threadId)
-      return panelSnapshot(threadId)
+      // Snapshot from the open result directly: re-snapshotting would create a
+      // registry row for a tab that has not sent anything yet.
+      const opened = await threads.open(threadId)
+      return { ...opened, threads: threads.list() }
     }
     if (message.type === 'chat/cancel') {
       await threads.cancel(threadId)
