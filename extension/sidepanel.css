@@ -757,3 +757,14 @@ button:disabled {
   line-height: 1.45;
   white-space: pre-wrap;
 }
+
+.version-warning {
+  flex: none;
+  margin: 0;
+  padding: 8px 12px;
+  background: #fff4d6;
+  color: #6b4b00;
+  border-bottom: 1px solid #f0d9a0;
+  font-size: 11px;
+  line-height: 1.45;
+}

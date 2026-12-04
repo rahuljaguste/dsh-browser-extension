@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.5
+
+- A stale Host is now a banner in the panel, not a line in the header: when the
+  running DSH is older than the extension, the panel says so and explains that
+  every tab shares one conversation until DSH is quit and reopened. Verified
+  against a real 0.10.5 Host in headless Chrome.
+
+
 ## 0.11.4
 
 - Session ids derive from the tab (`tab-<launch>-<tabId>`), so a newly opened

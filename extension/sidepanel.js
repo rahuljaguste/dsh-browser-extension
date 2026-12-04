@@ -1,6 +1,7 @@
 const dot = document.getElementById('dot')
 const statusLine = document.getElementById('status')
 const versionChip = document.getElementById('version')
+const versionWarning = document.getElementById('versionWarning')
 const tabTitle = document.getElementById('tabTitle')
 const threadSelect = document.getElementById('threadSelect')
 const newThreadButton = document.getElementById('newThread')
@@ -207,6 +208,17 @@ function renderStatus() {
     statusLine.textContent = 'Connected'
   }
   if (port) statusLine.title = `Port ${port}`
+
+  // A stale Host is not a cosmetic warning: before 0.11 it ignores thread ids,
+  // so every tab shares one transcript. Say that plainly, next to the chat.
+  const staleHost = connected && extensionVersion && hostVersion && hostVersion !== 'unknown'
+    && compareVersions(hostVersion, extensionVersion) < 0
+  const staleExtension = connected && extensionVersion && hostVersion && hostVersion !== 'unknown'
+    && compareVersions(hostVersion, extensionVersion) > 0
+  versionWarning.hidden = !(staleHost || staleExtension)
+  versionWarning.textContent = staleHost
+    ? `DSH host ${hostVersion} is older than this extension (${extensionVersion}). Quit DSH with ⌘Q and reopen it — until then every tab shares one conversation.`
+    : `The extension (${extensionVersion}) is older than DSH (${hostVersion}). Reload it in chrome://extensions.`
   stopButton.hidden = !(connected && agentStatus === 'working')
   sendButton.hidden = !stopButton.hidden
   sendButton.disabled = !connected
