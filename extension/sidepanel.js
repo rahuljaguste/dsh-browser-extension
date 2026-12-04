@@ -253,7 +253,13 @@ async function answerApproval(id, decision) {
   approvals = approvals.filter((entry) => entry.id !== id)
   renderApprovals()
   try {
-    const reply = await chrome.runtime.sendMessage({ type: 'chat/approval', id, decision })
+    const reply = await chrome.runtime.sendMessage({
+      type: 'chat/approval',
+      threadId: currentThreadId,
+      windowId,
+      id,
+      decision
+    })
     if (reply && reply.ok === false) throw new Error(reply.error || 'Could not send the approval.')
   } catch (error) {
     approvals = previous
@@ -390,7 +396,13 @@ async function answerQuestion(id, batch) {
   entries = entries.filter((entry) => !(entry.role === 'question' && entry.question.id === id))
   renderTranscript()
   try {
-    const reply = await chrome.runtime.sendMessage({ type: 'chat/answer', threadId: currentThreadId, id, answers: batch })
+    const reply = await chrome.runtime.sendMessage({
+      type: 'chat/answer',
+      threadId: currentThreadId,
+      windowId,
+      id,
+      answers: batch
+    })
     if (reply && reply.ok === false) throw new Error(reply.error || 'Could not send the answer.')
   } catch (error) {
     entries = previous
@@ -530,7 +542,7 @@ form.addEventListener('submit', async (event) => {
 
 stopButton.addEventListener('click', async () => {
   stopButton.disabled = true
-  await chrome.runtime.sendMessage({ type: 'chat/cancel' })
+  await chrome.runtime.sendMessage({ type: 'chat/cancel', threadId: currentThreadId, windowId })
   setTimeout(() => {
     stopButton.disabled = false
   }, 800)

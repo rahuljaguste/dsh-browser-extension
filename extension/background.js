@@ -1084,9 +1084,12 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       reply({ ok: false, error: 'Not connected to DSH.' })
       return false
     }
-    send({ type: 'chat/cancel', threadId: message.threadId })
-    reply({ ok: true })
-    return false
+    void (async () => {
+      const threadId = message.threadId || (await ensureThreadForWindow(message.windowId))
+      send({ type: 'chat/cancel', threadId })
+      reply({ ok: true })
+    })()
+    return true
   }
   if (message?.type === 'chat/answer') {
     if (!connected) {
@@ -1095,18 +1098,24 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     }
     // Do not drop the cached card here: the Host's snapshot removes it on
     // success, and an error broadcast must be able to restore it on rejection.
-    send({ type: 'chat/answer', threadId: message.threadId, id: message.id, answers: message.answers })
-    reply({ ok: true })
-    return false
+    void (async () => {
+      const threadId = message.threadId || (await ensureThreadForWindow(message.windowId))
+      send({ type: 'chat/answer', threadId, id: message.id, answers: message.answers })
+      reply({ ok: true })
+    })()
+    return true
   }
   if (message?.type === 'chat/approval') {
     if (!connected) {
       reply({ ok: false, error: 'Not connected to DSH.' })
       return false
     }
-    send({ type: 'chat/approval', threadId: message.threadId, id: message.id, decision: message.decision === 'allow' ? 'allow' : 'deny' })
-    reply({ ok: true })
-    return false
+    void (async () => {
+      const threadId = message.threadId || (await ensureThreadForWindow(message.windowId))
+      send({ type: 'chat/approval', threadId, id: message.id, decision: message.decision === 'allow' ? 'allow' : 'deny' })
+      reply({ ok: true })
+    })()
+    return true
   }
   if (message?.type === 'chat/send') {
     const text = typeof message.text === 'string' ? message.text : ''

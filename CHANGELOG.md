@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.6
+
+- **Stop works again.** The panel sent `chat/cancel` without a `threadId`, so the
+  Host fell back to the `default` thread, found no session there, and did
+  nothing. Stop now names its thread, approvals and answers do the same, and the
+  worker resolves the active tab's thread when a client omits it. Cancelling an
+  unknown thread no longer creates one.
+
+
 ## 0.11.5
 
 - A stale Host is now a banner in the panel, not a line in the header: when the

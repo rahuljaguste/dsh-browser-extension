@@ -441,6 +441,11 @@ try {
     return null
   })()
   check('stop sends a cancel to the Host', Boolean(cancelArrived))
+  check(
+    'the cancel names its thread',
+    typeof cancelArrived?.threadId === 'string' && cancelArrived.threadId.length > 0,
+    JSON.stringify(cancelArrived)
+  )
   bridge.broadcast({ type: 'chat/status', status: 'idle' })
 
   // A rejected send produces no turn state; the panel must restore the composer.
